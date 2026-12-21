@@ -480,6 +480,18 @@ await test("enrich_ioc auto-detects ipv4", async () => {
 	assert(text.includes("ip"), `expected ip detection: ${text.slice(0, 200)}`);
 });
 
+await test("enrich_ioc says when an IDN matched in its other spelling (matched_as)", async () => {
+	// Posted 21-12-2026 in Unicode (griñanasesoria.com); the blocklists export it as
+	// xn--. Leaves the 365-day window around 21-12-2027: pick a newer IDN then.
+	const r = await rpc("tools/call", {
+		name: "enrich_ioc",
+		arguments: { value: "xn--grianasesoria-kkb.com" },
+	});
+	assert(r.body.result?.content, `no content: ${JSON.stringify(r.body)}`);
+	const text = r.body.result.content[0].text;
+	assert(text.includes('matched as "griñanasesoria.com"'), `expected matched_as: ${text.slice(0, 300)}`);
+});
+
 await test("enrich_ioc rejects undetectable input", async () => {
 	const r = await rpc("tools/call", {
 		name: "enrich_ioc",

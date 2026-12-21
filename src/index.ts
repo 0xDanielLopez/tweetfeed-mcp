@@ -661,6 +661,9 @@ async function fetchMonthByType(env: Env, type: string): Promise<Array<Record<st
 interface IocLookupResult {
 	found?: boolean;
 	query?: string;
+	// Only when an internationalized domain matched in its other spelling
+	// (xn-- asked, Unicode stored, or the reverse): the stored spelling.
+	matched_as?: string;
 	records?: unknown[];
 	ai?: Record<string, unknown>;
 	external?: unknown[];
@@ -1178,7 +1181,11 @@ async function toolEnrichIoc(env: Env, args: Record<string, unknown>) {
 				? `\n\nDomain registration metadata (RDAP, third-party sidecar):\n${JSON.stringify(data.reg, null, 2)}`
 				: "";
 		return textContent(
-			`Exact match in the past 365 days of TweetFeed (query normalized to "${data.query}"):\n\n` +
+			`Exact match in the past 365 days of TweetFeed (query normalized to "${data.query}"` +
+				(typeof data.matched_as === "string" && data.matched_as
+					? `, matched as "${data.matched_as}", the other spelling of the same internationalized domain`
+					: "") +
+				`):\n\n` +
 				JSON.stringify(data.records, null, 2) +
 				campaignBlock +
 				netBlock +
@@ -1659,7 +1666,9 @@ async function fetchIocDoc(env: Env, rawKey: string) {
 		found = true;
 		recordCount = data.records.length;
 		lines.push(
-			`Exact match in the past 365 days of TweetFeed for "${data.query ?? raw}" (${recordCount} record(s), showing up to 20):`,
+			`Exact match in the past 365 days of TweetFeed for "${data.query ?? raw}"` +
+				(typeof data.matched_as === "string" && data.matched_as ? ` (matched as "${data.matched_as}")` : "") +
+				` (${recordCount} record(s), showing up to 20):`,
 			JSON.stringify(data.records.slice(0, 20), null, 2),
 		);
 		if (data.reg && typeof data.reg === "object") {
