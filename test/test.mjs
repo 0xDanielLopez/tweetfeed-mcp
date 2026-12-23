@@ -969,6 +969,7 @@ async function modern(method, params = {}, { headers = {}, meta = META, id = 7 }
 		...headers,
 	};
 	for (const k of Object.keys(h)) if (h[k] === null) delete h[k];
+	await new Promise((r) => setTimeout(r, 200)); // several calls per test: same rate-limit rule as test()
 	const r = await fetch(URL_ENDPOINT, {
 		method: "POST",
 		headers: h,
