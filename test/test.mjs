@@ -946,6 +946,162 @@ await test("GET /robots.txt returns permissive text robots file", async () => {
 	assert(text.startsWith("User-agent: *"), `wrong body: ${JSON.stringify(text)}`);
 });
 
+// ── MCP 2026-07-28 (per-request _meta, no handshake) ───────────────────────
+console.log("\n## MCP 2026-07-28");
+
+const MODERN = "2026-07-28";
+const META = {
+	"io.modelcontextprotocol/protocolVersion": MODERN,
+	"io.modelcontextprotocol/clientInfo": { name: "tweetfeed-mcp-test", version: "1" },
+	"io.modelcontextprotocol/clientCapabilities": {},
+};
+
+// Sends a well-formed 2026-07-28 request. `headers` overrides or (with null)
+// removes a header, `meta` replaces params._meta (null: none).
+async function modern(method, params = {}, { headers = {}, meta = META, id = 7 } = {}) {
+	const name = params.name ?? params.uri;
+	const h = {
+		"Content-Type": "application/json",
+		Accept: "application/json, text/event-stream",
+		"MCP-Protocol-Version": MODERN,
+		"Mcp-Method": method,
+		...(name !== undefined && { "Mcp-Name": name }),
+		...headers,
+	};
+	for (const k of Object.keys(h)) if (h[k] === null) delete h[k];
+	const r = await fetch(URL_ENDPOINT, {
+		method: "POST",
+		headers: h,
+		body: JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, _meta: meta ?? undefined } }),
+	});
+	return { status: r.status, body: await r.json() };
+}
+function assertError(r, status, code) {
+	assert(r.status === status && r.body.error?.code === code, `expected HTTP ${status} / ${code}, got ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
+	assert(r.body.id === 7, `error does not echo the id: ${r.body.id}`);
+}
+
+await test("server/discover advertises version, capabilities, identity and instructions", async () => {
+	const r = await modern("server/discover");
+	assert(r.status === 200 && r.body.id === 7, `HTTP ${r.status}`);
+	const d = r.body.result;
+	assert(JSON.stringify(d.supportedVersions) === JSON.stringify([MODERN]), `versions: ${d.supportedVersions}`);
+	assert(d.resultType === "complete", `resultType: ${d.resultType}`);
+	assert(d.capabilities?.tools && d.capabilities?.resources && d.capabilities?.prompts, "missing capabilities");
+	assert(d._meta?.["io.modelcontextprotocol/serverInfo"]?.name === "tweetfeed-mcp", "missing serverInfo");
+	assert(d.ttlMs > 0 && d.cacheScope === "public", "missing cache hints");
+	const legacy = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+	assert(d.instructions === legacy.body.result.instructions, "instructions differ from initialize");
+});
+
+await test("lists carry resultType and cache hints, and the same items as the handshake era", async () => {
+	for (const [method, key] of [["tools/list", "tools"], ["prompts/list", "prompts"], ["resources/list", "resources"], ["resources/templates/list", "resourceTemplates"]]) {
+		const { status, body } = await modern(method);
+		assert(status === 200 && body.result?.resultType === "complete", `${method}: ${status}`);
+		assert(Number.isInteger(body.result.ttlMs) && body.result.cacheScope === "public", `${method}: no cache hints`);
+		const old = await rpc(method, {});
+		assert(JSON.stringify(body.result[key]) === JSON.stringify(old.body.result[key]), `${method}: items differ`);
+		assert(!("resultType" in old.body.result) && !("ttlMs" in old.body.result), `${method}: 2026-07-28 fields leaked into the old era`);
+	}
+});
+
+await test("tools/call and prompts/get complete without cache hints; resources/read has them", async () => {
+	const call = await modern("tools/call", { name: "get_trending", arguments: { window: "today" } });
+	assert(call.body.result?.resultType === "complete" && call.body.result.content?.length > 0, JSON.stringify(call.body).slice(0, 200));
+	assert(!("ttlMs" in call.body.result), "tools/call must not carry ttlMs");
+	const prompt = await modern("prompts/get", { name: "daily_brief", arguments: {} });
+	assert(prompt.body.result?.resultType === "complete" && prompt.body.result.messages?.length > 0, JSON.stringify(prompt.body).slice(0, 200));
+	const read = await modern("resources/read", { uri: "tweetfeed://status" });
+	assert(read.body.result?.contents?.length === 1 && read.body.result.ttlMs > 0, JSON.stringify(read.body).slice(0, 200));
+});
+
+await test("missing or contradicting headers -> 400 HeaderMismatch", async () => {
+	const call = { name: "get_trending", arguments: { window: "today" } };
+	for (const headers of [
+		{ "MCP-Protocol-Version": null },
+		{ "MCP-Protocol-Version": "2025-11-25" },
+		{ "Mcp-Method": null },
+		{ "Mcp-Method": "tools/list" },
+		{ "Mcp-Name": null },
+		{ "Mcp-Name": "query_iocs" },
+		{ "Mcp-Name": "=?base64?%%%?=" },
+	]) {
+		assertError(await modern("tools/call", call, { headers }), 400, -32020);
+	}
+});
+
+await test("Mcp-Name in its Base64 form is decoded before comparing", async () => {
+	const encoded = `=?base64?${Buffer.from("tweetfeed://status").toString("base64")}?=`;
+	const r = await modern("resources/read", { uri: "tweetfeed://status" }, { headers: { "Mcp-Name": encoded } });
+	assert(r.status === 200 && r.body.result?.contents, JSON.stringify(r.body).slice(0, 200));
+});
+
+await test("incomplete _meta -> 400 invalid params", async () => {
+	const { "io.modelcontextprotocol/clientCapabilities": _, ...noCapabilities } = META;
+	assertError(await modern("tools/list", {}, { meta: noCapabilities }), 400, -32602);
+	assertError(await modern("tools/list", {}, { meta: null }), 400, -32602);
+});
+
+await test("unknown version -> 400 with the versions to retry", async () => {
+	const meta = { ...META, "io.modelcontextprotocol/protocolVersion": "2099-01-01" };
+	const r = await modern("tools/list", {}, { meta, headers: { "MCP-Protocol-Version": "2099-01-01" } });
+	assertError(r, 400, -32022);
+	assert(r.body.error.data?.requested === "2099-01-01" && r.body.error.data.supported?.[0] === MODERN, JSON.stringify(r.body.error.data));
+});
+
+await test("methods this revision does not have -> 404, unknown tool or resource -> invalid params", async () => {
+	for (const method of ["initialize", "ping", "no/such", "constructor"]) assertError(await modern(method), 404, -32601);
+	assertError(await modern("tools/call", { name: "no_such_tool", arguments: {} }), 200, -32602);
+	const missing = await modern("resources/read", { uri: "tweetfeed://nope" });
+	assertError(missing, 200, -32602);
+	assert(missing.body.error.data?.uri === "tweetfeed://nope", `no data.uri: ${JSON.stringify(missing.body.error)}`);
+});
+
+await test("a batch with a 2026-07-28 request, or a body that is no object -> 400", async () => {
+	for (const body of [[{ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: META } }], [null], ["x"], null, "x"]) {
+		const r = await fetch(URL_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+		assert(r.status === 400 && (await r.json()).error?.code === -32600, `${JSON.stringify(body)?.slice(0, 40)}: HTTP ${r.status}`);
+	}
+});
+
+await test("a handshake-era client with its own version header is served as before", async () => {
+	for (const version of ["2025-11-25", "2025-06-18"]) {
+		const r = await fetch(URL_ENDPOINT, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", "MCP-Protocol-Version": version, "Mcp-Method": "tools/list" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: { progressToken: 1 } } }),
+		});
+		const body = await r.json();
+		assert(r.status === 200 && body.result?.tools?.length === 14 && !("resultType" in body.result), `${version}: HTTP ${r.status}`);
+	}
+	const r = await rpc("initialize", { protocolVersion: MODERN, capabilities: {}, clientInfo: { name: "t", version: "1" } });
+	assert(r.body.result?.protocolVersion === "2025-11-25", `initialize must not negotiate ${MODERN}: ${r.body.result?.protocolVersion}`);
+});
+
+await test("a method that is no string -> 400, not a crash", async () => {
+	assertError(await modern({ toString: 1 }, {}, { headers: { "Mcp-Method": "tools/list" } }), 400, -32600);
+});
+
+await test("initialize naming an old version in _meta still opens a handshake, and odd version headers are ignored", async () => {
+	const post = (body, headers = {}) =>
+		fetch(URL_ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 7, ...body }) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+	const params = { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } };
+	const oldMeta = { ...META, "io.modelcontextprotocol/protocolVersion": "2025-11-25" };
+	const init = await post({ method: "initialize", params: { ...params, _meta: oldMeta } });
+	assert(init.status === 200 && init.body.result?.protocolVersion === "2025-11-25", `initialize: HTTP ${init.status}`);
+	assertError(await post({ method: "initialize", params }, { "MCP-Protocol-Version": MODERN }), 400, -32020);
+	for (const version of ["draft", "latest", "v1"]) {
+		const r = await post({ method: "tools/list" }, { "MCP-Protocol-Version": version });
+		assert(r.status === 200 && r.body.result?.tools?.length === 14, `${version}: HTTP ${r.status}`);
+	}
+});
+
+await test("CORS preflight lets a browser send the MCP headers", async () => {
+	const r = await fetch(URL_ENDPOINT, { method: "OPTIONS" });
+	const allowed = (r.headers.get("access-control-allow-headers") ?? "").toLowerCase();
+	for (const h of ["content-type", "mcp-protocol-version", "mcp-method", "mcp-name"]) assert(allowed.includes(h), `${h} not in: ${allowed}`);
+});
+
 // ── Summary ────────────────────────────────────────────────────────────────
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) {

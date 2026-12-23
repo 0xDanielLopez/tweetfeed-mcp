@@ -7,7 +7,7 @@ infosec community on Twitter/X) as MCP tools so AI agents can query threat
 intel programmatically.
 
 - **Endpoint**: `https://mcp.tweetfeed.live/` (HTTP JSON-RPC 2.0, POST)
-- **Protocol version**: 2025-11-25 (negotiated; older clients fall back automatically)
+- **Protocol versions**: 2026-07-28 (stateless, `server/discover`) and, through the `initialize` handshake, 2025-11-25 and earlier
 - **Auth**: none (all IOC data is CC0)
 - **License (data)**: CC0-1.0 · **License (code)**: MIT
 
@@ -108,6 +108,19 @@ curl -sX POST https://mcp.tweetfeed.live/ \
   -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","method":"prompts/get","id":4,
        "params":{"name":"triage_ioc","arguments":{"ioc":"example.com"}}}' | jq .
+```
+
+The calls above use the older revisions, which need no extra headers. A 2026-07-28
+request carries its version and capabilities in `params._meta`, repeated in headers:
+
+```bash
+curl -sX POST https://mcp.tweetfeed.live/ \
+  -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -H 'mcp-protocol-version: 2026-07-28' -H 'mcp-method: tools/call' -H 'mcp-name: get_trending' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":5,
+       "params":{"name":"get_trending","arguments":{"window":"today"},
+                 "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                          "io.modelcontextprotocol/clientCapabilities":{}}}}' | jq .
 ```
 
 ## Develop
