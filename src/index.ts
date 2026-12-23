@@ -2653,8 +2653,9 @@ async function serveModern(env: Env, headers: Headers, req: RpcRequest): Promise
 }
 
 // ── Usage log ──────────────────────────────────────────────────────────────
-// One line per call in Workers Logs: which method and which tool or prompt, and
-// the error code if it failed. Most clients do not send the Mcp-Method header,
+// One line per call in Workers Logs: which method, which tool or prompt, the
+// error code if it failed, and the User-Agent (Cloudflare keeps it on another
+// line of the same request, so the two cannot be grouped together). Most clients do not send the Mcp-Method header,
 // so without this their calls cannot be told apart from plain connections.
 // Never log what comes in the request: arguments and resource URIs can hold the
 // value someone is looking up. A name is logged only if it is one of ours.
@@ -2667,7 +2668,7 @@ const LOGGED_NAMES: Record<string, Set<string>> = {
 	"tools/call": new Set(TOOLS.map((t) => t.name)),
 	"prompts/get": new Set(PROMPTS.map((p) => p.name)),
 };
-function logCall(req: RpcRequest, response: RpcResponse, era: "modern" | "handshake"): void {
+function logCall(headers: Headers, req: RpcRequest, response: RpcResponse, era: "modern" | "handshake"): void {
 	const method = LOGGED_METHODS.has(req.method) ? req.method : "other";
 	const names = LOGGED_NAMES[method];
 	const name = isObject(req.params) ? req.params.name : undefined;
@@ -2675,7 +2676,8 @@ function logCall(req: RpcRequest, response: RpcResponse, era: "modern" | "handsh
 		mcp_method: method,
 		...(names && { mcp_name: typeof name === "string" && names.has(name) ? name : "other" }),
 		mcp_era: era,
-		mcp_error: response.error?.code ?? 0,
+		mcp_error: String(response.error?.code ?? 0),
+		mcp_client: (headers.get("User-Agent") ?? "").slice(0, 80),
 	});
 }
 
@@ -2838,7 +2840,7 @@ export default {
 				});
 			}
 			const out = await Promise.all(callable.map((r) => handleRpc(env, r)));
-			callable.forEach((r, i) => logCall(r, out[i], "handshake"));
+			callable.forEach((r, i) => logCall(request.headers, r, out[i], "handshake"));
 			return Response.json(out, {
 				headers: {
 					"Access-Control-Allow-Origin": "*",
@@ -2863,12 +2865,12 @@ export default {
 
 		const modern = await serveModern(env, request.headers, req);
 		if (modern) {
-			logCall(req, modern.body, "modern");
+			logCall(request.headers, req, modern.body, "modern");
 			return Response.json(modern.body, { status: modern.status, headers: RPC_HEADERS });
 		}
 
 		const response = await handleRpc(env, req);
-		logCall(req, response, "handshake");
+		logCall(request.headers, req, response, "handshake");
 		return Response.json(response, {
 			headers: {
 				"Access-Control-Allow-Origin": "*",

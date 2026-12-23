@@ -125,8 +125,8 @@ curl -sX POST https://mcp.tweetfeed.live/ \
 
 ## Logging
 
-The Worker writes one log line per call with the method, the tool or prompt name
-and the error code. It never logs arguments or resource URIs, which can hold the
+The Worker writes one log line per call with the method, the tool or prompt name,
+the error code and the User-Agent. It never logs arguments or resource URIs, which can hold the
 value being looked up.
 
 ## Develop
