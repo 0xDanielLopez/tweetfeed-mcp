@@ -123,6 +123,12 @@ curl -sX POST https://mcp.tweetfeed.live/ \
                           "io.modelcontextprotocol/clientCapabilities":{}}}}' | jq .
 ```
 
+## Logging
+
+The Worker writes one log line per call with the method, the tool or prompt name
+and the error code. It never logs arguments or resource URIs, which can hold the
+value being looked up.
+
 ## Develop
 
 ```bash
